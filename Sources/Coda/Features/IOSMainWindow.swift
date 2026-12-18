@@ -1094,17 +1094,27 @@ public struct IOSMainWindow: View {
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
     private var iOS26TabInterface: some View {
-        iOS26TabView
-            .tabBarMinimizeBehavior(.never)
-        .tabViewStyle(.sidebarAdaptable)
-        .defaultTabBarPlacement(.sidebar)
-            // Turned, the tab bar gives way to `LandscapeChromeBar`. Neither is done with
-            // modifiers on the tabs themselves (`.toolbar(_:for: .tabBar)`,
-            // `.safeAreaInset`): with those in place the bar's bottom accessory stopped
-            // being found as the Now Playing zoom source, so the player grew out of, and
-            // shrank back into, the middle of the screen.
-            .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
-            .background(NativeTabBarVisibility(hidesBar: isPhoneLandscape))
+        // Turned, the tab bar gives way to `LandscapeChromeBar`. Neither is done with
+        // modifiers on the tabs themselves (`.toolbar(_:for: .tabBar)`,
+        // `.safeAreaInset`): with those in place the bar's bottom accessory stopped
+        // being found as the Now Playing zoom source, so the player grew out of, and
+        // shrank back into, the middle of the screen.
+        Group {
+            if #available(iOS 27.0, *) {
+                iOS26TabView
+                    .tabBarMinimizeBehavior(.never)
+                    .tabViewStyle(.sidebarAdaptable)
+                    .defaultTabBarPlacement(.sidebar)
+                    .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
+                    .background(NativeTabBarVisibility(hidesBar: isPhoneLandscape))
+            } else {
+                iOS26TabView
+                    .tabBarMinimizeBehavior(.never)
+                    .tabViewStyle(.sidebarAdaptable)
+                    .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
+                    .background(NativeTabBarVisibility(hidesBar: isPhoneLandscape))
+            }
+        }
     }
 
     @available(iOS 26.0, *)
