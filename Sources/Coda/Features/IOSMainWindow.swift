@@ -1096,6 +1096,7 @@ public struct IOSMainWindow: View {
     private var iOS26TabInterface: some View {
         iOS26TabView
             .tabBarMinimizeBehavior(.never)
+        .tabViewStyle(.sidebarAdaptable)
         .defaultTabBarPlacement(.sidebar)
             // Turned, the tab bar gives way to `LandscapeChromeBar`. Neither is done with
             // modifiers on the tabs themselves (`.toolbar(_:for: .tabBar)`,
