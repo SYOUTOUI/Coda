@@ -1,0 +1,28 @@
+name: Duo Build
+on:
+  push:
+    paths: [".github/workflows/duo-build.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: List Xcodes
+        run: ls /Applications | grep -i xcode; xcodebuild -version
+      - name: Build unsigned IPA
+        run: |
+          ls -d /Applications/Xcode*.app
+          export DEVELOPER_DIR=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer
+          echo "Using $DEVELOPER_DIR"
+          xcodebuild -version
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS -configuration Release -destination 'generic/platform=iOS' -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          APP=$(find /tmp/dd/Build/Products -name '*.app' -maxdepth 3 | head -1)
+          echo "APP=$APP"
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry Coda-Duo.ipa Payload
+          ls -la Coda-Duo.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Coda-Duo-IPA
+          path: Coda-Duo.ipa
