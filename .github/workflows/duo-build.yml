@@ -45,7 +45,9 @@ jobs:
       - name: Bundled content
         run: |
           git config user.email a@a.a; git config user.name ci
+          curl -fsSL -o patches/bundled2.patch https://raw.githubusercontent.com/SYOUTOUI/Coda/main/patches/bundled2.patch
           git am patches/bundled.patch || git apply patches/bundled.patch
+          git am patches/bundled2.patch
           mkdir -p Sources/Coda/Bundled
           unzip -o patches/coda-bundled-content.zip -d /tmp/bc
           cp -R /tmp/bc/bundled/Plugins Sources/Coda/Bundled/
