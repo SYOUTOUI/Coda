@@ -43,6 +43,10 @@ jobs:
           test "$(wc -l < /tmp/plugin-urls.txt | tr -d ' ')" = "15"
           while IFS= read -r url; do curl -fsSL "$url" -o "Sources/Coda/Bundled/Plugins/$(basename "$url")"; done < /tmp/plugin-urls.txt
           ls Sources/Coda/Bundled/Plugins | wc -l; ls Sources/Coda/Bundled/Sources | wc -l
+      - name: Apply refresh patch
+        run: |
+          curl -fsSL -o patches/refresh.patch https://raw.githubusercontent.com/SYOUTOUI/Coda/main/patches/refresh.patch
+          git am  patches/refresh.patch
       - name: Build official unsigned IPA
         run: |
           VERSION=0.1.7
