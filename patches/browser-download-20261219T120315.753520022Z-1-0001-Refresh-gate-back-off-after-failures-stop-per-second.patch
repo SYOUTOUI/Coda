@@ -1,0 +1,115 @@
+From 7b2106f142a458a7d992b1b850e22ccf80e4ba01 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 21:02:32 +0900
+Subject: [PATCH] Refresh gate: back off after failures (stop per-second
+ refetch loops)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+An expired login (e.g. 波点) made the library refresh fail and be retried
+about every second, refetching and writing to 运行日志 each time. After a
+failure the same key now waits: automatic refreshes 5, 10, 20 ... up to 300 s,
+forced ones 10 s. Success, another key or invalidate() (login change) clears it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Coda/Features/Shared/PanelRefresh.swift   | 32 +++++++++++++++----
+ Tests/CodaCoreTests/PanelRefreshTests.swift   | 22 ++++++++++++-
+ 2 files changed, 47 insertions(+), 7 deletions(-)
+
+diff --git a/Sources/Coda/Features/Shared/PanelRefresh.swift b/Sources/Coda/Features/Shared/PanelRefresh.swift
+index f29873c..c564465 100644
+--- a/Sources/Coda/Features/Shared/PanelRefresh.swift
++++ b/Sources/Coda/Features/Shared/PanelRefresh.swift
+@@ -9,12 +9,21 @@ final class PanelRefreshGate {
+     private var current: Ticket?
+     private var successfulKey: String?
+     private var fetchedAt: Date?
++    // Back-off after failures, so an expired login does not refetch (and log) every second.
++    private var failedKey: String?
++    private var failedAt: Date?
++    private var failureCount = 0
++
++    /// Seconds to wait after the last failure of `key`: forced refreshes 10 s,
++    /// automatic ones 5, 10, 20 … up to 300 s.
++    private func backOff(force: Bool) -> TimeInterval {
++        force ? 10 : min(300, 5 * pow(2, Double(max(failureCount - 1, 0))))
++    }
+ 
+     func begin(key: String, lifetime: TimeInterval, force: Bool = false, now: Date = Date()) -> Ticket? {
+-        if !force {
+-            if current?.key == key { return nil }
+-            if successfulKey == key, let fetchedAt, now.timeIntervalSince(fetchedAt) < lifetime { return nil }
+-        }
++        if current?.key == key, !force { return nil }
++        if failedKey == key, let failedAt, now.timeIntervalSince(failedAt) < backOff(force: force) { return nil }
++        if !force, successfulKey == key, let fetchedAt, now.timeIntervalSince(fetchedAt) < lifetime { return nil }
+         let ticket = Ticket(key: key)
+         current = ticket
+         return ticket
+@@ -25,10 +34,21 @@ final class PanelRefreshGate {
+     func accepts(_ ticket: Ticket) -> Bool { isCurrent(ticket) && !Task.isCancelled }
+     func finish(_ ticket: Ticket, success: Bool) {
+         guard current == ticket else { return }
+-        if success && !Task.isCancelled { successfulKey = ticket.key; fetchedAt = Date() }
++        if !Task.isCancelled {
++            if success {
++                successfulKey = ticket.key; fetchedAt = Date()
++                failedKey = nil; failedAt = nil; failureCount = 0
++            } else {
++                failureCount = failedKey == ticket.key ? failureCount + 1 : 1
++                failedKey = ticket.key; failedAt = Date()
++            }
++        }
+         current = nil
+     }
+-    func invalidate() { successfulKey = nil; fetchedAt = nil; current = nil }
++    func invalidate() {
++        successfulKey = nil; fetchedAt = nil; current = nil
++        failedKey = nil; failedAt = nil; failureCount = 0
++    }
+ }
+ 
+ extension Notification.Name {
+diff --git a/Tests/CodaCoreTests/PanelRefreshTests.swift b/Tests/CodaCoreTests/PanelRefreshTests.swift
+index 65c9d80..febab03 100644
+--- a/Tests/CodaCoreTests/PanelRefreshTests.swift
++++ b/Tests/CodaCoreTests/PanelRefreshTests.swift
+@@ -10,12 +10,32 @@ struct PanelRefreshTests {
+         let first = gate.begin(key: "account:cloud", lifetime: 300)!
+         #expect(gate.begin(key: "account:cloud", lifetime: 300) == nil)
+         gate.finish(first, success: false)
+-        let retry = gate.begin(key: "account:cloud", lifetime: 300)!
++        // A failure is retried, but not before the back-off.
++        #expect(gate.begin(key: "account:cloud", lifetime: 300) == nil)
++        let retry = gate.begin(key: "account:cloud", lifetime: 300, now: Date().addingTimeInterval(6))!
+         gate.finish(retry, success: true)
+         #expect(gate.begin(key: "account:cloud", lifetime: 300) == nil)
+         #expect(gate.begin(key: "account:cloud", lifetime: 300, now: Date().addingTimeInterval(301)) != nil)
+     }
+ 
++    @Test func failuresBackOffSoExpiredLoginsDoNotLoop() {
++        let gate = PanelRefreshGate()
++        let start = Date()
++        var t = gate.begin(key: "k", lifetime: 300, now: start)!
++        gate.finish(t, success: false)
++        #expect(gate.begin(key: "k", lifetime: 300, now: start.addingTimeInterval(1)) == nil)
++        #expect(gate.begin(key: "k", lifetime: 300, force: true, now: start.addingTimeInterval(1)) == nil)
++        t = gate.begin(key: "k", lifetime: 300, force: true, now: start.addingTimeInterval(11))!
++        gate.finish(t, success: false)
++        // Second failure: automatic refresh waits 10 s, forced 10 s.
++        #expect(gate.begin(key: "k", lifetime: 300, now: Date().addingTimeInterval(9)) == nil)
++        #expect(gate.begin(key: "k", lifetime: 300, now: Date().addingTimeInterval(11)) != nil)
++        // Another account is not held back, and invalidate clears the back-off.
++        #expect(gate.begin(key: "other", lifetime: 300) != nil)
++        gate.invalidate()
++        #expect(gate.begin(key: "k", lifetime: 300) != nil)
++    }
++
+     @Test func forcedRefreshAndAccountChangeRejectEarlierResponses() {
+         let gate = PanelRefreshGate()
+         let first = gate.begin(key: "a", lifetime: 300)!
+-- 
+2.43.0
+
