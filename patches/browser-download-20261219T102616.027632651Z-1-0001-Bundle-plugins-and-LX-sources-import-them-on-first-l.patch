@@ -1,0 +1,149 @@
+From 9f7d328a317ed09e366ca9d8ecc1d12824e14194 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 19:25:31 +0900
+Subject: [PATCH] Bundle plugins and LX sources; import them on first launch
+
+- Sources/Coda/Bundled/Plugins/*.codaplugin and Bundled/Sources/*.js ship as
+  CodaCore resources (.copy("Bundled")).
+- BundledContentImporter runs after PluginManager.bootstrap(): plugins are
+  staged, installed and approved (their sources enabled); source scripts are
+  imported and enabled in the background after launch.
+- Each file imports once per content hash: user removals stick, updated files
+  re-import. Conflicting plugins (a source already owned) are skipped and logged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Package.swift                                 |  2 +
+ Sources/Coda/Bundled/Plugins/.gitkeep         |  0
+ Sources/Coda/Bundled/README.md                |  8 +++
+ Sources/Coda/Bundled/Sources/.gitkeep         |  0
+ .../Core/Plugins/BundledContentImporter.swift | 68 +++++++++++++++++++
+ Sources/Coda/Core/Storage/AccountStore.swift  |  1 +
+ 6 files changed, 79 insertions(+)
+ create mode 100644 Sources/Coda/Bundled/Plugins/.gitkeep
+ create mode 100644 Sources/Coda/Bundled/README.md
+ create mode 100644 Sources/Coda/Bundled/Sources/.gitkeep
+ create mode 100644 Sources/Coda/Core/Plugins/BundledContentImporter.swift
+
+diff --git a/Package.swift b/Package.swift
+index 1465214..55f6970 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -58,6 +58,8 @@ let package = Package(
+                 // BeatNet, precompiled with `xcrun coremlcompiler compile` from
+                 // MeloX's BeatNetBDA.mlpackage (CC BY 4.0, ThirdPartyNotices/BeatNet.md).
+                 .copy("Core/Player/AutoMix/BeatNet"),
++                // Plugins (.codaplugin) and LX source scripts (.js) imported on first launch.
++                .copy("Bundled"),
+             ],
+             swiftSettings: [
+                 .swiftLanguageMode(.v5),
+diff --git a/Sources/Coda/Bundled/Plugins/.gitkeep b/Sources/Coda/Bundled/Plugins/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/Sources/Coda/Bundled/README.md b/Sources/Coda/Bundled/README.md
+new file mode 100644
+index 0000000..d0cb58f
+--- /dev/null
++++ b/Sources/Coda/Bundled/README.md
+@@ -0,0 +1,8 @@
++# 内置插件与音源
++
++- `Plugins/`：放 `.codaplugin` 文件（15 个平台插件）。
++- `Sources/`：放 LX 格式音源 `.js` 文件（31 个），文件名随意。
++
++首次启动（或这里的内容变化后）由 `BundledContentImporter` 自动导入：
++插件安装并批准、启用其音源；音源脚本导入并启用。
++用户之后在设置里停用或删除的不会被反复加回，除非这里的文件内容变了。
+diff --git a/Sources/Coda/Bundled/Sources/.gitkeep b/Sources/Coda/Bundled/Sources/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/Sources/Coda/Core/Plugins/BundledContentImporter.swift b/Sources/Coda/Core/Plugins/BundledContentImporter.swift
+new file mode 100644
+index 0000000..8a20312
+--- /dev/null
++++ b/Sources/Coda/Core/Plugins/BundledContentImporter.swift
+@@ -0,0 +1,68 @@
++import CryptoKit
++import Foundation
++
++/// Imports the plugins and LX source scripts shipped inside the app
++/// (`Sources/Coda/Bundled`) on first launch, and again whenever the bundled
++/// files change. Each file is imported once per content hash, so a source or
++/// plugin the user later disables or removes is not forced back on.
++@MainActor
++enum BundledContentImporter {
++    private static let doneKey = "bundled.imported.hashes"
++
++    /// Call after `PluginManager.shared.bootstrap()`. Never throws: a bad file
++    /// is skipped and logged, the rest still import.
++    static func run() async {
++        guard let root = Bundle.module.url(forResource: "Bundled", withExtension: nil) else { return }
++        var done = Set(UserDefaults.standard.stringArray(forKey: doneKey) ?? [])
++        defer { UserDefaults.standard.set(Array(done), forKey: doneKey) }
++
++        for url in files(in: root.appendingPathComponent("Plugins"), ext: "codaplugin") {
++            guard let data = try? Data(contentsOf: url) else { continue }
++            let key = "plugin:" + hash(data)
++            guard !done.contains(key) else { continue }
++            do {
++                let staged = try await PluginManager.shared.stage(data, origin: .file(url.lastPathComponent))
++                let installed = try PluginManager.shared.install(staged)
++                // Bundled by the app's own build: approve so its sources are enabled and it starts.
++                PluginManager.shared.approve(installed.id, legacy: [])
++                done.insert(key)
++                RunLog.info(.plugin, "内置插件已导入：\(url.lastPathComponent)")
++            } catch {
++                RunLog.warning(.plugin, "内置插件导入失败：\(url.lastPathComponent) \(error)")
++            }
++        }
++
++        // Source scripts are loaded once each to read their capabilities; do that after
++        // launch so 31 scripts do not hold up account restore.
++        let sourceFiles = files(in: root.appendingPathComponent("Sources"), ext: "js")
++        let pending = sourceFiles.compactMap { url -> (URL, Data, String)? in
++            guard let data = try? Data(contentsOf: url) else { return nil }
++            let key = "source:" + hash(data)
++            return done.contains(key) ? nil : (url, data, key)
++        }
++        guard !pending.isEmpty else { return }
++        Task { @MainActor in
++            var imported = Set(UserDefaults.standard.stringArray(forKey: doneKey) ?? [])
++            for (url, data, key) in pending {
++                do {
++                    let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
++                    CustomSourceStore.shared.setEnabled(source.id, true)
++                    imported.insert(key)
++                    UserDefaults.standard.set(Array(imported), forKey: doneKey)
++                } catch {
++                    RunLog.warning(.source, "内置音源导入失败：\(url.lastPathComponent) \(error)")
++                }
++            }
++        }
++    }
++
++    private static func files(in directory: URL, ext: String) -> [URL] {
++        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
++        return urls.filter { $0.pathExtension.lowercased() == ext }
++            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
++    }
++
++    private static func hash(_ data: Data) -> String {
++        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
++    }
++}
+diff --git a/Sources/Coda/Core/Storage/AccountStore.swift b/Sources/Coda/Core/Storage/AccountStore.swift
+index 360ebcf..3ea9979 100644
+--- a/Sources/Coda/Core/Storage/AccountStore.swift
++++ b/Sources/Coda/Core/Storage/AccountStore.swift
+@@ -141,6 +141,7 @@ final class AccountStore: ObservableObject {
+     func bootstrap() async {
+         // Plugin platforms register first, so their saved logins restore.
+         await PluginManager.shared.bootstrap()
++        await BundledContentImporter.run()
+         observeLibraryNetwork()
+         // Adopting another base account bootstraps that one instead.
+         if await AggregateMode.shared.adoptBase() { return }
+-- 
+2.43.0
+
