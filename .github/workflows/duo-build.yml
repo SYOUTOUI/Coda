@@ -37,6 +37,20 @@ jobs:
           s = s.replace(anchor, mod + anchor)
           p.write_text(s)
           PY
+      - name: Fetch bundled patches
+        run: |
+          mkdir -p patches
+          curl -fsSL -o patches/bundled.patch https://raw.githubusercontent.com/SYOUTOUI/Coda/main/patches/bundled.patch
+          curl -fsSL -o patches/coda-bundled-content.zip https://raw.githubusercontent.com/SYOUTOUI/Coda/main/patches/coda-bundled-content.zip
+      - name: Bundled content
+        run: |
+          git config user.email a@a.a; git config user.name ci
+          git am patches/bundled.patch || git apply patches/bundled.patch
+          mkdir -p Sources/Coda/Bundled
+          unzip -o patches/coda-bundled-content.zip -d /tmp/bc
+          cp -R /tmp/bc/bundled/Plugins Sources/Coda/Bundled/
+          cp -R /tmp/bc/bundled/Sources Sources/Coda/Bundled/
+          ls Sources/Coda/Bundled/Plugins | wc -l; ls Sources/Coda/Bundled/Sources | wc -l
       - name: Build official unsigned IPA
         run: |
           VERSION=0.1.7
