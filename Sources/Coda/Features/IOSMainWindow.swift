@@ -916,11 +916,7 @@ public struct IOSMainWindow: View {
 
     @ViewBuilder
     private var presentationRoot: some View {
-        if #available(iOS 18.0, *) {
-            zoomNowPlayingRoot
-        } else {
-            coverNowPlayingRoot
-        }
+        coverNowPlayingRoot
     }
 
     @available(iOS 18.0, *)
@@ -1099,22 +1095,10 @@ public struct IOSMainWindow: View {
         // `.safeAreaInset`): with those in place the bar's bottom accessory stopped
         // being found as the Now Playing zoom source, so the player grew out of, and
         // shrank back into, the middle of the screen.
-        Group {
-            if #available(iOS 27.0, *) {
-                iOS26TabView
-                    .tabBarMinimizeBehavior(.never)
-                    .tabViewStyle(.sidebarAdaptable)
-                    .defaultTabBarPlacement(.sidebar)
-                    .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
-                    .background(NativeTabBarVisibility(hidesBar: isPhoneLandscape))
-            } else {
-                iOS26TabView
-                    .tabBarMinimizeBehavior(.never)
-                    .tabViewStyle(.sidebarAdaptable)
-                    .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
-                    .background(NativeTabBarVisibility(hidesBar: isPhoneLandscape))
-            }
-        }
+        iOS26TabView
+            .tabBarMinimizeBehavior(.never)
+            .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
+            .background(NativeTabBarVisibility(hidesBar: isPhoneLandscape))
     }
 
     @available(iOS 26.0, *)
