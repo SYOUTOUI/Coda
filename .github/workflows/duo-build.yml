@@ -22,6 +22,21 @@ jobs:
           ls -d /Applications/Xcode*.app
           xcodebuild -version
           swift --version
+      - name: Duo bottom nav patch
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('Sources/Coda/Features/IOSMainWindow.swift')
+          s = p.read_text()
+          old = "            .tabBarMinimizeBehavior(.never)\n"
+          assert s.count(old) == 1
+          s = s.replace(old, old + "            .modifier(DuoToolbarVerticalDisabled())\n")
+          anchor = "// MARK: - Mini player bar for iOS\n"
+          assert s.count(anchor) == 1
+          mod = "private struct DuoToolbarVerticalDisabled: ViewModifier {\n    @ViewBuilder\n    func body(content: Content) -> some View {\n        if #available(iOS 27.1, *) {\n            content.toolbarVerticalBehavior(.disabled)\n        } else {\n            content\n        }\n    }\n}\n\n"
+          s = s.replace(anchor, mod + anchor)
+          p.write_text(s)
+          PY
       - name: Build official unsigned IPA
         run: |
           VERSION=0.1.7
