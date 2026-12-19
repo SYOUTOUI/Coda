@@ -8,6 +8,8 @@ jobs:
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
+      - name: Apply patches
+        run: git config user.email a@a.a && git config user.name ci && git am patches/0001-*.patch patches/0002-*.patch patches/0003-*.patch
       - name: List Xcodes
         run: ls /Applications | grep -i xcode; xcodebuild -version
       - name: Build unsigned IPA
