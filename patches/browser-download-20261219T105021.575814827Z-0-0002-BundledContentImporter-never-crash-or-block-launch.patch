@@ -1,0 +1,160 @@
+From 367b284b2fa0b9439dfde06587ef3c37358e6ebe Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 19:49:48 +0900
+Subject: [PATCH] BundledContentImporter: never crash or block launch
+
+- No Bundle.module: its generated accessor traps when the resource bundle is
+  missing. Look for Bundled/ in the main bundle and its resource bundles; do
+  nothing if absent.
+- Run 3 s after launch, once per launch; bootstrap no longer awaits it.
+- Mark each file handled before installing it, so a file that crashes the app
+  is not retried; one file at a time, failures logged and skipped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Core/Plugins/BundledContentImporter.swift | 99 ++++++++++++-------
+ Sources/Coda/Core/Storage/AccountStore.swift  |  2 +-
+ 2 files changed, 63 insertions(+), 38 deletions(-)
+
+diff --git a/Sources/Coda/Core/Plugins/BundledContentImporter.swift b/Sources/Coda/Core/Plugins/BundledContentImporter.swift
+index 8a20312..768da07 100644
+--- a/Sources/Coda/Core/Plugins/BundledContentImporter.swift
++++ b/Sources/Coda/Core/Plugins/BundledContentImporter.swift
+@@ -1,59 +1,84 @@
+ import CryptoKit
+ import Foundation
+ 
+-/// Imports the plugins and LX source scripts shipped inside the app
+-/// (`Sources/Coda/Bundled`) on first launch, and again whenever the bundled
+-/// files change. Each file is imported once per content hash, so a source or
+-/// plugin the user later disables or removes is not forced back on.
++/// Imports the plugins and LX source scripts shipped inside the app on first
++/// launch, and again when a bundled file changes.
++///
++/// Launch safety:
++/// - Runs a few seconds after launch, in the background of the main actor; it never
++///   blocks bootstrap or account restore.
++/// - Finds the files without `Bundle.module` (whose generated accessor traps when the
++///   resource bundle is missing) and silently does nothing if they are not there.
++/// - Every file is marked as handled *before* it is installed, so a file that
++///   crashes the app is never retried on the next launch.
++/// - One file at a time with a pause between, each in its own do/catch; failures
++///   are logged to 运行日志 and skipped.
+ @MainActor
+ enum BundledContentImporter {
+     private static let doneKey = "bundled.imported.hashes"
++    private static var scheduled = false
+ 
+-    /// Call after `PluginManager.shared.bootstrap()`. Never throws: a bad file
+-    /// is skipped and logged, the rest still import.
+-    static func run() async {
+-        guard let root = Bundle.module.url(forResource: "Bundled", withExtension: nil) else { return }
+-        var done = Set(UserDefaults.standard.stringArray(forKey: doneKey) ?? [])
+-        defer { UserDefaults.standard.set(Array(done), forKey: doneKey) }
++    /// Safe to call on every bootstrap; schedules the import once per launch.
++    static func scheduleAfterLaunch() {
++        guard !scheduled else { return }
++        scheduled = true
++        Task { @MainActor in
++            try? await Task.sleep(nanoseconds: 3_000_000_000)
++            await run()
++        }
++    }
+ 
+-        for url in files(in: root.appendingPathComponent("Plugins"), ext: "codaplugin") {
+-            guard let data = try? Data(contentsOf: url) else { continue }
+-            let key = "plugin:" + hash(data)
+-            guard !done.contains(key) else { continue }
++    private static func run() async {
++        guard let root = bundledRoot() else { return }
++        let plugins = files(in: root.appendingPathComponent("Plugins"), ext: "codaplugin")
++        let sources = files(in: root.appendingPathComponent("Sources"), ext: "js")
++
++        for url in plugins {
++            guard let data = try? Data(contentsOf: url), !data.isEmpty else { continue }
++            guard markIfNew("plugin:" + hash(data)) else { continue }
+             do {
+                 let staged = try await PluginManager.shared.stage(data, origin: .file(url.lastPathComponent))
+                 let installed = try PluginManager.shared.install(staged)
+-                // Bundled by the app's own build: approve so its sources are enabled and it starts.
+                 PluginManager.shared.approve(installed.id, legacy: [])
+-                done.insert(key)
+                 RunLog.info(.plugin, "内置插件已导入：\(url.lastPathComponent)")
+             } catch {
+-                RunLog.warning(.plugin, "内置插件导入失败：\(url.lastPathComponent) \(error)")
++                RunLog.warning(.plugin, "内置插件跳过：\(url.lastPathComponent) \(error)")
+             }
++            try? await Task.sleep(nanoseconds: 400_000_000)
+         }
+ 
+-        // Source scripts are loaded once each to read their capabilities; do that after
+-        // launch so 31 scripts do not hold up account restore.
+-        let sourceFiles = files(in: root.appendingPathComponent("Sources"), ext: "js")
+-        let pending = sourceFiles.compactMap { url -> (URL, Data, String)? in
+-            guard let data = try? Data(contentsOf: url) else { return nil }
+-            let key = "source:" + hash(data)
+-            return done.contains(key) ? nil : (url, data, key)
+-        }
+-        guard !pending.isEmpty else { return }
+-        Task { @MainActor in
+-            var imported = Set(UserDefaults.standard.stringArray(forKey: doneKey) ?? [])
+-            for (url, data, key) in pending {
+-                do {
+-                    let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
+-                    CustomSourceStore.shared.setEnabled(source.id, true)
+-                    imported.insert(key)
+-                    UserDefaults.standard.set(Array(imported), forKey: doneKey)
+-                } catch {
+-                    RunLog.warning(.source, "内置音源导入失败：\(url.lastPathComponent) \(error)")
+-                }
++        for url in sources {
++            guard let data = try? Data(contentsOf: url), !data.isEmpty else { continue }
++            guard markIfNew("source:" + hash(data)) else { continue }
++            do {
++                let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
++                CustomSourceStore.shared.setEnabled(source.id, true)
++            } catch {
++                RunLog.warning(.source, "内置音源跳过：\(url.lastPathComponent) \(error)")
+             }
++            try? await Task.sleep(nanoseconds: 200_000_000)
++        }
++    }
++
++    /// Records `key` as handled and returns true the first time it is seen.
++    private static func markIfNew(_ key: String) -> Bool {
++        var done = Set(UserDefaults.standard.stringArray(forKey: doneKey) ?? [])
++        guard done.insert(key).inserted else { return false }
++        UserDefaults.standard.set(Array(done), forKey: doneKey)
++        return true
++    }
++
++    /// The `Bundled` folder: in the app bundle itself, or inside any resource
++    /// bundle the app carries (SwiftPM puts CodaCore's resources in one).
++    private static func bundledRoot() -> URL? {
++        let fm = FileManager.default
++        if let url = Bundle.main.url(forResource: "Bundled", withExtension: nil) { return url }
++        let bundles = Bundle.main.urls(forResourcesWithExtension: "bundle", subdirectory: nil) ?? []
++        for bundle in bundles {
++            let url = bundle.appendingPathComponent("Bundled", isDirectory: true)
++            if fm.fileExists(atPath: url.path) { return url }
+         }
++        return nil
+     }
+ 
+     private static func files(in directory: URL, ext: String) -> [URL] {
+diff --git a/Sources/Coda/Core/Storage/AccountStore.swift b/Sources/Coda/Core/Storage/AccountStore.swift
+index 3ea9979..a633571 100644
+--- a/Sources/Coda/Core/Storage/AccountStore.swift
++++ b/Sources/Coda/Core/Storage/AccountStore.swift
+@@ -141,7 +141,7 @@ final class AccountStore: ObservableObject {
+     func bootstrap() async {
+         // Plugin platforms register first, so their saved logins restore.
+         await PluginManager.shared.bootstrap()
+-        await BundledContentImporter.run()
++        BundledContentImporter.scheduleAfterLaunch()
+         observeLibraryNetwork()
+         // Adopting another base account bootstraps that one instead.
+         if await AggregateMode.shared.adoptBase() { return }
+-- 
+2.43.0
+
