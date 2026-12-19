@@ -1,0 +1,82 @@
+From c1c20e273368223de6c2479a086593b88d6c3418 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 15:30:13 +0900
+Subject: [PATCH 2/2] Player: remove force-unwrap and fatalError traps on the
+ play path
+
+- Custom source quality ladder: no force-unwraps when a script's token list is
+  unusual (merged source files, unknown aliases); fall back to the first tier.
+- LXQualityToken.spoken: duplicate tiers no longer trap in
+  Dictionary(uniqueKeysWithValues:).
+- Streaming Queue.insert: clamp the index instead of fatalError.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../AudioSources/CustomSource/CustomAudioSource.swift  | 10 ++++++----
+ .../AudioSources/CustomSource/LXQualityToken.swift     |  4 +++-
+ .../Player/Streaming/Support/Structures/Queue.swift    |  6 ++----
+ 3 files changed, 11 insertions(+), 9 deletions(-)
+
+diff --git a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+index 7b73666..91839e9 100644
+--- a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
++++ b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+@@ -465,9 +465,11 @@ struct CustomAudioSource: AudioSource {
+             if wanted == "192k" { return "320k" }
+             return basicTokens.contains(wanted) ? wanted : "flac24bit"
+         }
+-        if wanted == "192k", !known.contains(wanted), known.contains("320k") { return spoken["320k"]! }
+-        let limit = ladder.firstIndex(of: wanted)!
+-        return spoken[known.last { ladder.firstIndex(of: $0)! <= limit } ?? known[0]]!
++        if wanted == "192k", !known.contains(wanted), known.contains("320k"), let word = spoken["320k"] { return word }
++        // A source script with an unusual token list must not take the app down on play.
++        guard let limit = ladder.firstIndex(of: wanted) else { return spoken[known[0]] ?? wanted }
++        let chosen = known.last { (ladder.firstIndex(of: $0) ?? .max) <= limit } ?? known[0]
++        return spoken[chosen] ?? wanted
+     }
+ 
+     /// The tier from `token`, then each tier below it on the ladder; with the
+@@ -487,7 +489,7 @@ struct CustomAudioSource: AudioSource {
+         let available = declared.isEmpty ? basicTokens : ladder.compactMap { spoken[$0] }
+         let rung = { (token: String) in ladder.firstIndex(of: LXQualityToken.named(token)?.canonical ?? token) }
+         guard let limit = rung(first) else { return [first] }
+-        return [first] + available.filter { rung($0)! < limit }.reversed()
++        return [first] + available.filter { (rung($0) ?? .max) < limit }.reversed()
+     }
+ 
+     /// The tier a file answers for the token asked: a master request served
+diff --git a/Sources/Coda/Core/Player/AudioSources/CustomSource/LXQualityToken.swift b/Sources/Coda/Core/Player/AudioSources/CustomSource/LXQualityToken.swift
+index 2aa9661..7da9180 100644
+--- a/Sources/Coda/Core/Player/AudioSources/CustomSource/LXQualityToken.swift
++++ b/Sources/Coda/Core/Player/AudioSources/CustomSource/LXQualityToken.swift
+@@ -79,7 +79,9 @@ struct LXQualityToken: Sendable, Equatable {
+ 
+     /// The script's word for each LX token it lists, by LX token.
+     static func spoken(_ declared: [String]) -> [String: String] {
+-        Dictionary(uniqueKeysWithValues: effective(declared).map { (named($0)!.canonical, $0) })
++        // Merged source files can list the same tier twice; keep the first word instead of trapping.
++        Dictionary(effective(declared).compactMap { token in named(token).map { ($0.canonical, token) } },
++                   uniquingKeysWith: { first, _ in first })
+     }
+ 
+     /// Tokens a script lists that Coda does not understand.
+diff --git a/Sources/Coda/Core/Player/Streaming/Support/Structures/Queue.swift b/Sources/Coda/Core/Player/Streaming/Support/Structures/Queue.swift
+index 670e857..50302ab 100644
+--- a/Sources/Coda/Core/Player/Streaming/Support/Structures/Queue.swift
++++ b/Sources/Coda/Core/Player/Streaming/Support/Structures/Queue.swift
+@@ -59,10 +59,8 @@ final class Queue<Element: Equatable>: Sequence, CustomDebugStringConvertible {
+ 
+     /// Inserts an item at a specific index in the queue
+     func insert(item: Element, at index: Int) {
+-        guard index >= 0 && index <= count else {
+-            fatalError("Index out of range")
+-        }
+-        _storage.insert(item, at: index)
++        // Clamp instead of trapping: a stale index from a racing seek must not crash playback.
++        _storage.insert(item, at: min(max(index, 0), count))
+     }
+ 
+     func remove(item: Element) {
+-- 
+2.43.0
+

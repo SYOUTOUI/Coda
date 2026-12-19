@@ -1,0 +1,429 @@
+From 7381af7359d2309778f0e5899c1d618c06f7a76b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 15:29:59 +0900
+Subject: [PATCH 1/2] Duo inner display: iPad layout by size class; drop
+ diagnostic
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- LayoutIdiom.isPad: iPad, or a window regular in both size classes (iPhone Duo
+  inner display). iPhone and iPad behaviour unchanged.
+- Layout-only idiom checks use it, so the inner display gets the iPad chrome,
+  including the 56pt top clearance under the floating tab bar (the blurred
+  推荐 in the top-left corner was the tab bar under the page header).
+- Restore the zoom Now Playing presentation (diagnostic did not change the crash).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Sources/Coda/DesignSystem/LayoutIdiom.swift   | 26 +++++++++++++++++++
+ Sources/Coda/DesignSystem/Theme.swift         |  2 +-
+ Sources/Coda/Features/GlassTabBar.swift       |  2 +-
+ Sources/Coda/Features/IOSMainWindow.swift     | 14 ++++++----
+ Sources/Coda/Features/MainWindow.swift        |  2 +-
+ Sources/Coda/Features/Navigation.swift        | 12 ++++-----
+ .../Coda/Features/Pages/CollectionsView.swift |  2 +-
+ Sources/Coda/Features/Pages/SearchView.swift  |  4 +--
+ .../Coda/Features/Pages/SettingsView.swift    |  4 +--
+ .../Player/NowPlayingPresentation.swift       |  8 +++---
+ .../Coda/Features/Player/NowPlayingView.swift | 12 ++++-----
+ .../Coda/Features/Shared/PageFormStyle.swift  |  4 +--
+ .../Shared/ScenePreservingScrollView.swift    |  2 +-
+ .../Features/Shared/TrackListScrollView.swift |  2 +-
+ Sources/Coda/Features/SidebarView.swift       |  4 +--
+ 15 files changed, 65 insertions(+), 35 deletions(-)
+ create mode 100644 Sources/Coda/DesignSystem/LayoutIdiom.swift
+
+diff --git a/Sources/Coda/DesignSystem/LayoutIdiom.swift b/Sources/Coda/DesignSystem/LayoutIdiom.swift
+new file mode 100644
+index 0000000..f71f96a
+--- /dev/null
++++ b/Sources/Coda/DesignSystem/LayoutIdiom.swift
+@@ -0,0 +1,26 @@
++#if os(iOS)
++import UIKit
++
++/// Which layout family to use, independent of the hardware idiom.
++///
++/// iPhone Duo reports `.phone` on both displays, but its inner display is regular
++/// in both size classes and should get the iPad layout. Every other iPhone is never
++/// regular in both dimensions (Pro Max landscape is regular × compact), and every iPad
++/// keeps returning `true`, so iPhone and iPad behaviour is unchanged.
++///
++/// Use this only for layout decisions. Device facts (device name, volume defaults,
++/// the "iPhone"/"iPad" symbol, orientation masks) keep reading `userInterfaceIdiom`.
++enum LayoutIdiom {
++    static var isPad: Bool {
++        if UIDevice.current.userInterfaceIdiom == .pad { return true }
++        guard let traits = activeSceneTraits else { return false }
++        return traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular
++    }
++
++    private static var activeSceneTraits: UITraitCollection? {
++        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
++        return scene?.traitCollection
++    }
++}
++#endif
+diff --git a/Sources/Coda/DesignSystem/Theme.swift b/Sources/Coda/DesignSystem/Theme.swift
+index 46fff99..3e49eef 100644
+--- a/Sources/Coda/DesignSystem/Theme.swift
++++ b/Sources/Coda/DesignSystem/Theme.swift
+@@ -96,7 +96,7 @@ enum Theme {
+     enum Layout {
+         static var contentInset: CGFloat {
+             #if os(iOS)
+-            UIDevice.current.userInterfaceIdiom == .phone ? Spacing.phonePage : Spacing.page
++            !LayoutIdiom.isPad ? Spacing.phonePage : Spacing.page
+             #else
+             Spacing.page
+             #endif
+diff --git a/Sources/Coda/Features/GlassTabBar.swift b/Sources/Coda/Features/GlassTabBar.swift
+index c5e2a60..bd1b1e6 100644
+--- a/Sources/Coda/Features/GlassTabBar.swift
++++ b/Sources/Coda/Features/GlassTabBar.swift
+@@ -31,7 +31,7 @@ struct PhonePageLayout: DynamicProperty {
+     @Environment(\.compactWindowLayout) private var compactWindowLayout
+     var isEnabled: Bool {
+         #if os(iOS)
+-        UIDevice.current.userInterfaceIdiom == .phone || compactWindowLayout
++        !LayoutIdiom.isPad || compactWindowLayout
+         #else
+         compactWindowLayout
+         #endif
+diff --git a/Sources/Coda/Features/IOSMainWindow.swift b/Sources/Coda/Features/IOSMainWindow.swift
+index 9bc00d0..8354c34 100644
+--- a/Sources/Coda/Features/IOSMainWindow.swift
++++ b/Sources/Coda/Features/IOSMainWindow.swift
+@@ -586,7 +586,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
+         guard velocity.y > abs(velocity.x) else { return false }
+         let inset = surface.safeAreaInsets
+         let height = surface.bounds.height - inset.top - inset.bottom
+-        let handleInset = UIDevice.current.userInterfaceIdiom == .pad
++        let handleInset = LayoutIdiom.isPad
+             ? NowPlayingSplitGeometry.verticalInset(height: height)
+             : NowPlayingPresentationMetrics.indicatorTopSpacing
+         return pan.location(in: surface).y <= inset.top + handleInset + 44
+@@ -818,7 +818,7 @@ public struct IOSMainWindow: View {
+ 
+     /// A turned iPhone swaps the tab bar for `LandscapeChromeBar`.
+     private var isPhoneLandscape: Bool {
+-        UIDevice.current.userInterfaceIdiom == .phone && verticalSizeClass == .compact
++        !LayoutIdiom.isPad && verticalSizeClass == .compact
+     }
+ 
+     /// The app's intended scheme, read on this ancestor so the search-active
+@@ -916,7 +916,11 @@ public struct IOSMainWindow: View {
+ 
+     @ViewBuilder
+     private var presentationRoot: some View {
+-        coverNowPlayingRoot
++        if #available(iOS 18.0, *) {
++            zoomNowPlayingRoot
++        } else {
++            coverNowPlayingRoot
++        }
+     }
+ 
+     @available(iOS 18.0, *)
+@@ -993,7 +997,7 @@ public struct IOSMainWindow: View {
+ 
+     @ViewBuilder
+     private var appContent: some View {
+-        if UIDevice.current.userInterfaceIdiom == .pad {
++        if LayoutIdiom.isPad {
+             if #available(iOS 26.0, *) {
+                 NativeIPadRoot(path: $iPadPath)
+             } else {
+@@ -1311,7 +1315,7 @@ public struct IOSMainWindow: View {
+ 
+     private func openDestination(_ destination: Destination) {
+         player.showNowPlaying = false
+-        if UIDevice.current.userInterfaceIdiom == .pad {
++        if LayoutIdiom.isPad {
+             iPadPath.appendIfNotCurrent(destination)
+             return
+         }
+diff --git a/Sources/Coda/Features/MainWindow.swift b/Sources/Coda/Features/MainWindow.swift
+index 1c439e7..7f2fd0a 100644
+--- a/Sources/Coda/Features/MainWindow.swift
++++ b/Sources/Coda/Features/MainWindow.swift
+@@ -263,7 +263,7 @@ struct MainWindow: View {
+                 responsiveRoot(size: size, safeAreaInsets: viewport.safeAreaInsets)
+                     .environment(\.sceneScrollStore, scrollPositions)
+                     .environment(\.horizontalSizeClass,
+-                        UIDevice.current.userInterfaceIdiom == .pad ? (compactWindowLayout ? .compact : .regular) :
++                        LayoutIdiom.isPad ? (compactWindowLayout ? .compact : .regular) :
+                             (scenePhase == .active ? horizontalSizeClass : (activeSizeClass ?? horizontalSizeClass)))
+                     .frame(width: size.width, height: size.height)
+                     .onAppear {
+diff --git a/Sources/Coda/Features/Navigation.swift b/Sources/Coda/Features/Navigation.swift
+index 4cbc3a9..35800f1 100644
+--- a/Sources/Coda/Features/Navigation.swift
++++ b/Sources/Coda/Features/Navigation.swift
+@@ -346,7 +346,7 @@ extension View {
+     @ViewBuilder
+     fileprivate func iPadDestinationBackButton() -> some View {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .pad {
++        if LayoutIdiom.isPad {
+             safeAreaInset(edge: .top, alignment: .leading, spacing: 12) {
+                 IPadDestinationBackButton()
+                     .padding(.leading, 20)
+@@ -369,7 +369,7 @@ extension View {
+     @ViewBuilder
+     func playerContentInset() -> some View {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .pad {
++        if LayoutIdiom.isPad {
+             modifier(IPadPlayerContentInset())
+         } else {
+             self
+@@ -394,7 +394,7 @@ private struct PageHeaderTopPadding: ViewModifier {
+     @Environment(\.iPadChrome) private var chrome
+ 
+     func body(content: Content) -> some View {
+-        content.padding(.top, UIDevice.current.userInterfaceIdiom == .pad && !phoneLayout.isEnabled && chrome == .legacy
++        content.padding(.top, LayoutIdiom.isPad && !phoneLayout.isEnabled && chrome == .legacy
+                         ? 0 : defaultPadding)
+     }
+ }
+@@ -422,7 +422,7 @@ private struct NativeIPadWideTopClearance: ViewModifier {
+ 
+     @ViewBuilder
+     func body(content: Content) -> some View {
+-        if UIDevice.current.userInterfaceIdiom == .pad, chrome == .native, !compactWindowLayout {
++        if LayoutIdiom.isPad, chrome == .native, !compactWindowLayout {
+             content.safeAreaInset(edge: .top, spacing: 0) {
+                 Color.clear.frame(height: 56)
+             }
+@@ -443,7 +443,7 @@ private struct LegacyIPadContentClearance: ViewModifier {
+ 
+     @ViewBuilder
+     func body(content: Content) -> some View {
+-        if UIDevice.current.userInterfaceIdiom == .pad, chrome == .legacy, !compactWindowLayout {
++        if LayoutIdiom.isPad, chrome == .legacy, !compactWindowLayout {
+             content
+                 .environment(\.musicLibraryContentWidth, geometry.layout.width)
+                 // Safe-area insets, not padding: padding ends the scroll
+@@ -688,7 +688,7 @@ struct PlayerClearanceSpacer: View {
+             Color.clear.frame(height: Theme.Layout.scrollBreathingMargin)
+         } else {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .pad {
++        if LayoutIdiom.isPad {
+             Color.clear.frame(height: Theme.Layout.scrollBreathingMargin)
+         } else if #available(iOS 26.0, *) {
+             // On iOS 26+, the native TabView bottom accessory automatically
+diff --git a/Sources/Coda/Features/Pages/CollectionsView.swift b/Sources/Coda/Features/Pages/CollectionsView.swift
+index 827eb8a..f1bf2b9 100644
+--- a/Sources/Coda/Features/Pages/CollectionsView.swift
++++ b/Sources/Coda/Features/Pages/CollectionsView.swift
+@@ -56,7 +56,7 @@ struct CollectionsView: View {
+ 
+     private var isPhone: Bool {
+         #if os(iOS)
+-        UIDevice.current.userInterfaceIdiom == .phone
++        !LayoutIdiom.isPad
+         #else
+         false
+         #endif
+diff --git a/Sources/Coda/Features/Pages/SearchView.swift b/Sources/Coda/Features/Pages/SearchView.swift
+index 5fe1593..9fcfac1 100644
+--- a/Sources/Coda/Features/Pages/SearchView.swift
++++ b/Sources/Coda/Features/Pages/SearchView.swift
+@@ -349,7 +349,7 @@ struct SearchView: View {
+         .onSubmit(of: .search) {
+             session.setQuery(searchText)
+             #if os(iOS)
+-            if UIDevice.current.userInterfaceIdiom == .pad, iPadChrome == .legacy {
++            if LayoutIdiom.isPad, iPadChrome == .legacy {
+                 searchFocused = false
+             }
+             #endif
+@@ -453,7 +453,7 @@ struct SearchView: View {
+             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                 #if os(iOS)
+                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
+-                if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
++                if LayoutIdiom.isPad || phoneLayout.isEnabled {
+                     inlineSearchField
+                         .padding(.horizontal, phoneLayout.contentInset)
+                         .pageHeaderTopPadding(8)
+diff --git a/Sources/Coda/Features/Pages/SettingsView.swift b/Sources/Coda/Features/Pages/SettingsView.swift
+index 2255773..40bb524 100644
+--- a/Sources/Coda/Features/Pages/SettingsView.swift
++++ b/Sources/Coda/Features/Pages/SettingsView.swift
+@@ -214,11 +214,11 @@ private struct GeneralSettingsPage: View {
+             Section {
+                 toggle("播放页常亮", detail: "停留在播放页时屏幕不会自动锁定", isOn: $settings.keepNowPlayingAwake)
+                 toggle("允许与其他应用同时播放", detail: "锁屏、控制中心与车载将不显示播放的歌曲", isOn: $settings.mixWithOtherApps)
+-                if UIDevice.current.userInterfaceIdiom == .phone {
++                if !LayoutIdiom.isPad {
+                     toggle("摇一摇切换横竖屏", detail: "开启系统竖排方向锁定时也可切换", isOn: $settings.shakeToRotate)
+                 }
+             }
+-            if UIDevice.current.userInterfaceIdiom == .phone {
++            if !LayoutIdiom.isPad {
+                 Section {
+                     toggle("动态封面", detail: "用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示", isOn: $settings.motionCoverEnabled)
+                 } header: {
+diff --git a/Sources/Coda/Features/Player/NowPlayingPresentation.swift b/Sources/Coda/Features/Player/NowPlayingPresentation.swift
+index b4de8b1..b5a33f6 100644
+--- a/Sources/Coda/Features/Player/NowPlayingPresentation.swift
++++ b/Sources/Coda/Features/Player/NowPlayingPresentation.swift
+@@ -84,7 +84,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
+ 
+     var body: some View {
+         GeometryReader { proxy in
+-            let isPad = UIDevice.current.userInterfaceIdiom == .pad
++            let isPad = LayoutIdiom.isPad
+             ZStack(alignment: .top) {
+                 content()
+                     .environment(\.dismissNowPlayingAction) { dismiss() }
+@@ -123,10 +123,10 @@ struct IOSNowPlayingPresentation<Content: View>: View {
+ 
+     private var indicator: some View {
+         Capsule()
+-            .fill(.white.opacity(UIDevice.current.userInterfaceIdiom == .pad ? 0.38 : 0.52))
+-            .frame(width: UIDevice.current.userInterfaceIdiom == .pad ? 44 : NowPlayingPresentationMetrics.indicatorWidth,
++            .fill(.white.opacity(LayoutIdiom.isPad ? 0.38 : 0.52))
++            .frame(width: LayoutIdiom.isPad ? 44 : NowPlayingPresentationMetrics.indicatorWidth,
+                    height: NowPlayingPresentationMetrics.indicatorHeight)
+-            .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 1 : NowPlayingPresentationMetrics.indicatorTopSpacing)
++            .padding(.top, LayoutIdiom.isPad ? 1 : NowPlayingPresentationMetrics.indicatorTopSpacing)
+             .accessibilityIdentifier("nowPlayingDismissIndicator")
+     }
+ 
+diff --git a/Sources/Coda/Features/Player/NowPlayingView.swift b/Sources/Coda/Features/Player/NowPlayingView.swift
+index d43c2aa..1087277 100644
+--- a/Sources/Coda/Features/Player/NowPlayingView.swift
++++ b/Sources/Coda/Features/Player/NowPlayingView.swift
+@@ -121,7 +121,7 @@ struct NowPlayingView: View {
+         // The iPad player is an overlay. A preferredColorScheme would escape
+         // to the app window, then flip the browsing page when this view exits.
+         .environment(\.colorScheme, .dark)
+-        .preferredColorScheme(UIDevice.current.userInterfaceIdiom == .pad ? nil : .dark)
++        .preferredColorScheme(LayoutIdiom.isPad ? nil : .dark)
+         #else
+         .environment(\.colorScheme, .dark)
+         #endif
+@@ -178,7 +178,7 @@ struct NowPlayingView: View {
+ 
+     private func openTrackDestination(_ destination: Destination) {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .pad,
++        if LayoutIdiom.isPad,
+            player.showNowPlaying,
+            let dismissThen = dismissNowPlayingThenAction {
+             dismissThen.perform { onOpenDestination(destination) }
+@@ -241,7 +241,7 @@ struct NowPlayingView: View {
+     }
+ 
+     private var motionCoverEnabled: Bool {
+-        UIDevice.current.userInterfaceIdiom == .phone && settings.motionCoverEnabled && !reducePlayerMotion
++        !LayoutIdiom.isPad && settings.motionCoverEnabled && !reducePlayerMotion
+     }
+ 
+     /// The artwork page is filled by the motion cover. Until its first frame
+@@ -337,7 +337,7 @@ struct NowPlayingView: View {
+     @ViewBuilder
+     private func regularLayout(size: CGSize) -> some View {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .phone {
++        if !LayoutIdiom.isPad {
+             phoneRegularLayout(size: size)
+         } else {
+             iPadRegularLayout(size: size)
+@@ -543,7 +543,7 @@ struct NowPlayingView: View {
+                 portraitArtworkPageFrame = frame
+             }
+         }
+-        .padding(.top, UIDevice.current.userInterfaceIdiom == .pad ? 64 : 34)
++        .padding(.top, LayoutIdiom.isPad ? 64 : 34)
+         .padding(.bottom, 8)
+         .frame(maxWidth: .infinity, maxHeight: .infinity)
+         .clipped()
+@@ -686,7 +686,7 @@ struct NowPlayingView: View {
+     }
+ 
+     private func portraitControlsWidth(availableWidth: CGFloat) -> CGFloat {
+-        UIDevice.current.userInterfaceIdiom == .pad
++        LayoutIdiom.isPad
+             ? max(0, availableWidth) : max(0, min(availableWidth - 16, 420))
+     }
+ 
+diff --git a/Sources/Coda/Features/Shared/PageFormStyle.swift b/Sources/Coda/Features/Shared/PageFormStyle.swift
+index faf8b56..bff71de 100644
+--- a/Sources/Coda/Features/Shared/PageFormStyle.swift
++++ b/Sources/Coda/Features/Shared/PageFormStyle.swift
+@@ -29,7 +29,7 @@ extension View {
+ private struct PageFormRows: ViewModifier {
+     func body(content: Content) -> some View {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .pad {
++        if LayoutIdiom.isPad {
+             content.listRowBackground(Color(uiColor: .secondarySystemBackground))
+         } else {
+             content
+@@ -43,7 +43,7 @@ private struct PageFormRows: ViewModifier {
+ private struct PageFormStyleModifier: ViewModifier {
+     func body(content: Content) -> some View {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .pad {
++        if LayoutIdiom.isPad {
+             content
+                 .formStyle(.grouped)
+                 .scrollContentBackground(.hidden)
+diff --git a/Sources/Coda/Features/Shared/ScenePreservingScrollView.swift b/Sources/Coda/Features/Shared/ScenePreservingScrollView.swift
+index 3ae31f3..d190915 100644
+--- a/Sources/Coda/Features/Shared/ScenePreservingScrollView.swift
++++ b/Sources/Coda/Features/Shared/ScenePreservingScrollView.swift
+@@ -28,7 +28,7 @@ struct ScenePreservingScrollView<Content: View>: View {
+     @Environment(\.iPadChrome) private var iPadChrome
+ 
+     private var allowsChromeOverflow: Bool {
+-        UIDevice.current.userInterfaceIdiom == .pad && !compactWindowLayout
++        LayoutIdiom.isPad && !compactWindowLayout
+             && iPadChrome == .legacy && (mainColumnGeometry?.layout.leadingInset ?? 0) > 0
+     }
+ 
+diff --git a/Sources/Coda/Features/Shared/TrackListScrollView.swift b/Sources/Coda/Features/Shared/TrackListScrollView.swift
+index 3b700c9..16cc526 100644
+--- a/Sources/Coda/Features/Shared/TrackListScrollView.swift
++++ b/Sources/Coda/Features/Shared/TrackListScrollView.swift
+@@ -312,7 +312,7 @@ struct MusicLibraryHeaderLayout<Eyebrow: View, Metadata: View, Actions: View>: V
+ 
+     private var isNarrow: Bool {
+         #if os(iOS)
+-        if UIDevice.current.userInterfaceIdiom == .phone || sizeClass == .compact { return true }
++        if !LayoutIdiom.isPad || sizeClass == .compact { return true }
+         #endif
+         return availableWidth < 700
+     }
+diff --git a/Sources/Coda/Features/SidebarView.swift b/Sources/Coda/Features/SidebarView.swift
+index 0e34cd7..39651fb 100644
+--- a/Sources/Coda/Features/SidebarView.swift
++++ b/Sources/Coda/Features/SidebarView.swift
+@@ -651,7 +651,7 @@ struct AccountDetailsView: View {
+ 
+     private var usesVerticalRanking: Bool {
+         #if os(iOS)
+-        rankingOnly || UIDevice.current.userInterfaceIdiom == .phone
++        rankingOnly || !LayoutIdiom.isPad
+         #else
+         rankingOnly
+         #endif
+@@ -659,7 +659,7 @@ struct AccountDetailsView: View {
+ 
+     private func accountModuleAction(_ destination: Destination) -> (() -> Void)? {
+         #if os(iOS)
+-        guard UIDevice.current.userInterfaceIdiom == .pad, !rankingOnly else { return nil }
++        guard LayoutIdiom.isPad, !rankingOnly else { return nil }
+         return { openDestination(destination) }
+         #else
+         return nil
+-- 
+2.43.0
+

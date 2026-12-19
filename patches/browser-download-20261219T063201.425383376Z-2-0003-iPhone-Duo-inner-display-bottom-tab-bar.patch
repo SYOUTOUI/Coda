@@ -1,0 +1,79 @@
+From dd01725d99211bf5c9ba00f073bc1857523ea2e2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 15:31:17 +0900
+Subject: [PATCH] iPhone Duo inner display: bottom tab bar, mini player docked
+ above it
+
+The native iOS 26 TabView puts its bar at the top in a regular x regular window,
+over the page title. On a phone in such a window, use the app's own bottom
+GlassTabBar and dock the mini player above it, as on iOS 16-25. Folded (outer
+display) keeps the native tab bar; iPad is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Sources/Coda/Features/IOSMainWindow.swift | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/Sources/Coda/Features/IOSMainWindow.swift b/Sources/Coda/Features/IOSMainWindow.swift
+index 8354c34..973eb33 100644
+--- a/Sources/Coda/Features/IOSMainWindow.swift
++++ b/Sources/Coda/Features/IOSMainWindow.swift
+@@ -815,6 +815,15 @@ public struct IOSMainWindow: View {
+     @Namespace private var nowPlayingTransition
+     @Environment(\.colorScheme) private var systemColorScheme
+     @Environment(\.verticalSizeClass) private var verticalSizeClass
++    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
++
++    /// iPhone Duo's inner display: a phone in a window regular both ways. The native
++    /// iOS 26 TabView puts its bar at the top there, over the page title; the app's own
++    /// bottom bar keeps navigation at the bottom, with the mini player docked above it.
++    private var usesBottomBarOnWideWindow: Bool {
++        UIDevice.current.userInterfaceIdiom == .phone
++            && horizontalSizeClass == .regular && verticalSizeClass == .regular
++    }
+ 
+     /// A turned iPhone swaps the tab bar for `LandscapeChromeBar`.
+     private var isPhoneLandscape: Bool {
+@@ -1076,7 +1085,7 @@ public struct IOSMainWindow: View {
+     private var tabInterface: some View {
+         Group {
+             #if compiler(>=6.2)
+-            if #available(iOS 26.0, *) {
++            if #available(iOS 26.0, *), !usesBottomBarOnWideWindow {
+                 iOS26TabInterface
+             } else {
+                 customTabInterface
+@@ -1087,7 +1096,8 @@ public struct IOSMainWindow: View {
+         }
+         .modifier(MiniPlayerAccessoryModifier(
+             transitionNamespace: nowPlayingTransition,
+-            isEnabled: !isPhoneLandscape
++            isEnabled: !isPhoneLandscape,
++            usesNativeAccessory: !usesBottomBarOnWideWindow
+         ))
+     }
+ 
+@@ -1815,6 +1825,8 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
+     let transitionNamespace: Namespace.ID
+     /// Off while the phone is turned: `LandscapeChromeBar` carries the mini player.
+     let isEnabled: Bool
++    /// False where the app's own bottom bar is shown: the mini player is docked above it.
++    var usesNativeAccessory: Bool = true
+ 
+     /// Always attached so the TabView keeps its identity: adding the
+     /// accessory later would rebuild every tab on first playback.
+@@ -1830,9 +1842,9 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
+     /// with `LandscapeChromeBar`'s while out of sight.
+     func body(content: Content) -> some View {
+         #if compiler(>=6.2)
+-        if #available(iOS 26.1, *) {
++        if #available(iOS 26.1, *), usesNativeAccessory {
+             content.tabViewBottomAccessory(isEnabled: isEnabled) { accessory }
+-        } else if #available(iOS 26.0, *) {
++        } else if #available(iOS 26.0, *), usesNativeAccessory {
+             content.tabViewBottomAccessory {
+                 if isEnabled { accessory }
+             }
+-- 
+2.43.0
+
