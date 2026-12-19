@@ -5,9 +5,9 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-26
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - name: Checkout official v0.1.7
         uses: actions/checkout@v4
@@ -22,21 +22,6 @@ jobs:
           ls -d /Applications/Xcode*.app
           xcodebuild -version
           swift --version
-      - name: Duo bottom nav patch
-        run: |
-          python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path('Sources/Coda/Features/IOSMainWindow.swift')
-          s = p.read_text()
-          old = "            .tabBarMinimizeBehavior(.never)\n"
-          assert s.count(old) == 1
-          s = s.replace(old, old + "            .modifier(DuoToolbarVerticalDisabled())\n")
-          anchor = "// MARK: - Mini player bar for iOS\n"
-          assert s.count(anchor) == 1
-          mod = "private struct DuoToolbarVerticalDisabled: ViewModifier {\n    @ViewBuilder\n    func body(content: Content) -> some View {\n        if #available(iOS 27.1, *) {\n            content.toolbarVerticalBehavior(.disabled)\n        } else {\n            content\n        }\n    }\n}\n\n"
-          s = s.replace(anchor, mod + anchor)
-          p.write_text(s)
-          PY
       - name: Fetch bundled patches
         run: |
           mkdir -p patches
@@ -52,12 +37,17 @@ jobs:
           unzip -o patches/coda-bundled-content.zip -d /tmp/bc
           cp -R /tmp/bc/bundled/Plugins Sources/Coda/Bundled/
           cp -R /tmp/bc/bundled/Sources Sources/Coda/Bundled/
+          mkdir -p Sources/Coda/Bundled/Plugins
+          curl -fsSL https://raw.githubusercontent.com/GJY1026/coda-plugins/main/index.json -o /tmp/plugin-index.json
+          python3 -c 'import json; print("\n".join(p["url"] for p in json.load(open("/tmp/plugin-index.json"))["plugins"]))' > /tmp/plugin-urls.txt
+          test "$(wc -l < /tmp/plugin-urls.txt | tr -d ' ')" = "15"
+          while IFS= read -r url; do curl -fsSL "$url" -o "Sources/Coda/Bundled/Plugins/$(basename "$url")"; done < /tmp/plugin-urls.txt
           ls Sources/Coda/Bundled/Plugins | wc -l; ls Sources/Coda/Bundled/Sources | wc -l
       - name: Build official unsigned IPA
         run: |
           VERSION=0.1.7
           BUILD_NUMBER=$((100 + $(git rev-list --count HEAD)))
-          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-dd" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" build
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-dd" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$BUILD_NUMBER" MARKETING_VERSION="$VERSION"
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           test -d "$APP"
           mkdir -p dist "$RUNNER_TEMP/payload/Payload"
